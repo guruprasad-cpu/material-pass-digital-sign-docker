@@ -1,0 +1,1 @@
+Built from the user-supplied MaterialPass_PDF_ObjectObject_Fix(1).zip. Windows node_modules and prebuilt dist were excluded; Docker builds dependencies and frontend assets inside Linux Node 24. Existing application source and package-lock are retained.
