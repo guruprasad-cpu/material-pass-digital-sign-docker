@@ -59,3 +59,9 @@ The account form shows company and contract fields for User accounts, and an app
 ## Node.js runtime
 
 The Docker build and runtime stages use Node.js 24 (`node:24-bookworm-slim`). `package.json` declares Node.js `>=24 <25`.
+
+
+## Recent fixes
+
+- Admin account deletion now preserves audit history, clears dependent user references, invalidates the deleted user's sessions, and prevents deleting the last administrator.
+- Digital-signature verification now supports multiple approver public certificates in `certs/`. See `PROXMOX-DEPLOYMENT.md` for setup.

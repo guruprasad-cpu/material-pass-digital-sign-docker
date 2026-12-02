@@ -50,8 +50,6 @@ docker compose start material-pass
 ## Digital-signature / PKI notes
 - The project includes `src/lib/jsonsigner.js` and the backend certificate-verification code.
 - The browser-side signer is expected to run on each approver's Windows PC at `http://127.0.0.1:5050`; install/configure the client-provided signer application separately on those PCs. The Docker container does not run the USB-token signer.
-- The included `certs/test.cer` is a TEST certificate only. It is copied into the image for the current test configuration. It is not a production DSC and must not be used as production trust material.
-- Before production, obtain the approved public certificate from the client/issuing authority, place it under `certs/`, and update `PKI_CERT_PATH`, `PKI_KEY_ID`, and (if required) `PKI_CERT_SHA256` in `.env`. Rebuild the image after changing certificate files. Never copy a private key or token PIN to the server/container.
 - Test the complete signing flow on a staging deployment using the actual client signer and approved certificate before office rollout.
 
 ## Network/security
@@ -63,3 +61,19 @@ docker compose ps
 docker compose logs --tail=200 material-pass
 docker image ls | grep material-pass
 ```
+
+## Admin account deletion
+
+Administrators can delete other user accounts from User Management. The currently signed-in administrator cannot delete their own account, and the last administrator account is protected. When an account is deleted, historical audit/login/approval records are retained; optional user-ID references are cleared and that account's active sessions are invalidated.
+
+## Multiple approver signing certificates
+
+The backend scans `PKI_CERT_DIR` (default `/app/certs`) for public X.509 certificates with `.cer`, `.crt`, `.pem` or `.der` extensions. During signature verification it tries each currently valid certificate and accepts the signature only when one certificate's public key verifies it. The matched certificate's SHA-256 fingerprint is stored with the transaction.
+
+1. Copy each approver's public certificate into the host project's `certs/` folder. Example: `approver-guru.cer`, `approver-vishu.cer`, `approver-3.cer`, `approver-4.cer`.
+2. Keep only public certificates in this folder. Never put private keys, token PINs, PFX/P12 files or USB-token exports containing private keys in the application or Git repository.
+3. Set `PKI_CERT_DIR=/app/certs` in `.env`. Leave `PKI_CERT_SHA256` blank when multiple approvers are allowed; a single fingerprint pin restricts verification to that one certificate.
+4. `docker-compose.yml` mounts `./certs:/app/certs:ro`, so adding/removing approved public certificates on the Proxmox host does not require rebuilding the Docker image. Restart the service after changing the certificate files: `docker compose restart material-pass`.
+5. Leave `PKI_KEY_ID` blank unless the client confirms that all approver tokens use the same key ID. If configured, it is enforced for every signer.
+
+The included `certs/test.cer` is a test certificate only. Replace/remove it for production and add the approved public certificates supplied for each approver. Test the workflow with each approver's own USB token and signer application before production use.

@@ -16,7 +16,7 @@ WORKDIR /app
 ENV NODE_ENV=production \
     PORT=3000 \
     DB_PATH=/app/data/material.db \
-    PKI_CERT_PATH=/app/certs/test.cer
+    PKI_CERT_DIR=/app/certs
 
 RUN apt-get update \
  && apt-get install -y --no-install-recommends libstdc++6 gosu \

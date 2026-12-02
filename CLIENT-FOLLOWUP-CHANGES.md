@@ -1,25 +1,24 @@
-# Client Follow-up Changes
+# Client follow-up fixes
 
-## PDF signature boxes
-- The Contractor, Engineer and PIMT signature boxes are included only in the PDF opened immediately after a newly created pass is submitted.
-- PDFs opened later from the pass list or dashboard use the workflow PDF and do not include the signature boxes.
-- Editing an existing pass does not trigger the creation-only signature layout.
+## 1. Admin account deletion
+- Fixed account deletion to preserve audit/login/approval history while clearing nullable user references.
+- Invalidates active sessions for the deleted account.
+- Prevents an administrator from deleting their own currently logged-in account.
+- Prevents deletion of the last administrator account.
+- The UI now displays the success/error message returned by the server.
 
-## Quantity columns
-- New pass PDF and View: Quantity only (no Arrived, Returned or Pending Quantity columns).
-- After an arrival transaction is recorded: Quantity and Arrived columns.
-- After a return transaction is started: Quantity, Arrived, Returned and Pending Quantity columns.
-- The same stage-based column rules are used in the PDF and the View dialog.
+## 2. Multiple approver certificates
+- Backend scans `PKI_CERT_DIR` for `.cer`, `.crt`, `.pem` and `.der` certificates.
+- Signature verification tries the currently valid certificates and accepts only a cryptographic match.
+- The matching certificate SHA-256 fingerprint is stored on the signed transaction.
+- The previous `PKI_CERT_PATH` setting remains supported as an additional certificate path.
+- `PKI_KEY_ID` is optional; if set, it is enforced. Leave blank if different tokens return different key IDs.
+- `PKI_CERT_SHA256` is optional; leave blank for multiple approvers because a single fingerprint pin restricts verification to one certificate.
+- Docker Compose mounts the host `certs/` folder read-only, allowing certificate changes without rebuilding the image.
 
-## Login page
-- Removed the displayed default administrator username/password hint from the login page. The server-side initial account behaviour has not been changed.
-
-## Pass number format
-- New pass numbers use `MP-YEAR-CONTRACTOR-NNN`, where the contractor segment is taken from the Company Name field, converted to uppercase, and spaces/special separators are normalized to hyphens.
-- Example: Company Name `MWC-04` produces `MP-2026-MWC-04-001` for the first pass for that contractor in that year.
-- The next number is calculated separately for each contractor and year, using the highest existing numeric suffix.
-
-## Validation note
-- `node --check server.js` passed.
-- A full Vite production build could not be run in this environment because npm dependencies were not available to complete installation. Please run `npm install` and `npm run build` in your deployment/test environment before production rollout.
-- Back up the live SQLite database and test this package in a staging container before replacing the live application.
+## Deployment notes
+- Back up the SQLite `data/` folder before updating.
+- Copy the approved public certificates into the host `certs/` folder. Do not copy private keys, PFX/P12 files or PINs.
+- Rebuild and restart the container after deploying the code update.
+- After adding/removing certificates, restart the service to ensure the container sees the updated folder.
+- Test deletion with a non-last admin/user account and test signatures using every approver's actual token before production rollout.

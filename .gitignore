@@ -1,0 +1,16 @@
+node_modules/
+dist/
+.env
+.env.*
+!.env.example
+data/*
+!data/README.txt
+backups/
+*.db
+*.sqlite
+*.sqlite3
+# Keep only the test certificate in source control. Add production public certificates
+# to the server's certs/ folder on the deployment host; do not commit identity data.
+certs/*
+!certs/test.cer
+!certs/README.md

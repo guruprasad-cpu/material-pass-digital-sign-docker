@@ -253,7 +253,40 @@ app.post('/api/users',auth,adminOnly,(req,res)=>{
 })
 app.patch('/api/users/:id/password',auth,adminOnly,(req,res)=>{const password=String(req.body?.password||'');if(password.length<8)return res.status(400).json({error:'Password must be at least 8 characters.'});const target=db.prepare('SELECT id FROM users WHERE id=?').get(req.params.id);if(!target)return res.status(404).json({error:'User not found'});db.prepare('UPDATE users SET password_hash=? WHERE id=?').run(bcrypt.hashSync(password,10),req.params.id);res.json({ok:true})})
 app.patch('/api/users/:id/company',auth,adminOnly,(req,res)=>{const company=String(req.body?.company_name||'').trim(),contract=String(req.body?.contract_name||'').trim();const target=db.prepare('SELECT id,role FROM users WHERE id=?').get(req.params.id);if(!target)return res.status(404).json({error:'User not found'});if(target.role==='user'&&(!company||!contract))return res.status(400).json({error:'Company and contract are required for User accounts.'});db.prepare('UPDATE users SET company_name=?,contract_name=? WHERE id=?').run(target.role==='user'?company:null,target.role==='user'?contract:null,req.params.id);res.json({ok:true,company_name:target.role==='user'?company:'',contract_name:target.role==='user'?contract:''})})
-app.delete('/api/users/:id',auth,adminOnly,(req,res)=>{ if(Number(req.params.id)===req.session.user.id)return res.status(400).json({error:'You cannot delete your own logged-in account'}); const u=db.prepare('SELECT id FROM users WHERE id=?').get(req.params.id); if(!u)return res.status(404).json({error:'User not found'}); db.prepare('DELETE FROM users WHERE id=?').run(req.params.id); res.json({ok:true}) })
+app.delete('/api/users/:id',auth,adminOnly,(req,res)=>{
+ const targetId=Number(req.params.id);
+ if(!Number.isInteger(targetId)||targetId<=0)return res.status(400).json({error:'Invalid user account.'});
+ if(targetId===Number(req.session.user.id))return res.status(400).json({error:'You cannot delete your own logged-in account.'});
+ const target=db.prepare('SELECT id,username,role FROM users WHERE id=?').get(targetId);
+ if(!target)return res.status(404).json({error:'User not found.'});
+ if(target.role==='admin'){
+   const admins=db.prepare("SELECT COUNT(*) AS count FROM users WHERE role='admin'").get().count;
+   if(admins<=1)return res.status(400).json({error:'The last administrator account cannot be deleted. Create another administrator first.'});
+ }
+ try{
+   const removeUser=db.transaction(()=>{
+     // Preserve historical records while detaching their optional user foreign keys.
+     db.prepare('UPDATE audit_logs SET actor_user_id=NULL WHERE actor_user_id=?').run(targetId);
+     db.prepare('UPDATE login_history SET user_id=NULL WHERE user_id=?').run(targetId);
+     db.prepare('UPDATE transactions SET submitted_by_user_id=NULL WHERE submitted_by_user_id=?').run(targetId);
+     db.prepare('UPDATE approval_history SET actor_user_id=NULL WHERE actor_user_id=?').run(targetId);
+     db.prepare('UPDATE attachments SET uploaded_by=NULL WHERE uploaded_by=?').run(targetId);
+     db.prepare('UPDATE app_settings SET updated_by=NULL WHERE updated_by=?').run(targetId);
+     // Invalidate any sessions belonging to the deleted account.
+     const sessions=db.prepare('SELECT sid,sess FROM sessions').all();
+     const deleteSession=db.prepare('DELETE FROM sessions WHERE sid=?');
+     for(const row of sessions){
+       try{const sessionData=JSON.parse(row.sess);if(Number(sessionData?.user?.id)===targetId)deleteSession.run(row.sid)}catch{}
+     }
+     db.prepare('DELETE FROM users WHERE id=?').run(targetId);
+   });
+   removeUser();
+   res.json({ok:true,message:`Account ${target.username} deleted. Historical records have been retained.`});
+ }catch(error){
+   console.error('Delete user failed:',error);
+   res.status(500).json({error:'Could not delete this account. Please check related records and try again.'});
+ }
+})
 app.get('/api/duty-approvers',auth,(req,res)=>res.json(db.prepare('SELECT id,name,signature_data,active,created_at FROM duty_approvers WHERE active=1 ORDER BY name COLLATE NOCASE').all()))
 app.post('/api/duty-approvers',auth,adminOnly,(req,res)=>{const name=String(req.body?.name||'').trim(),signature=String(req.body?.signature_data||'');if(name.length<2)return res.status(400).json({error:'Enter the duty person name.'});if(!/^data:image\/(png|jpeg|jpg);base64,/.test(signature))return res.status(400).json({error:'Upload a PNG or JPG signature image.'});if(signature.length>4_000_000)return res.status(400).json({error:'Signature image is too large. Please upload an image under 1 MB.'});const info=db.prepare('INSERT INTO duty_approvers(name,signature_data,created_at) VALUES(?,?,?)').run(name,signature,new Date().toISOString());res.status(201).json({id:info.lastInsertRowid,name,active:1})})
 app.delete('/api/duty-approvers/:id',auth,adminOnly,(req,res)=>{const info=db.prepare('UPDATE duty_approvers SET active=0 WHERE id=?').run(req.params.id);if(!info.changes)return res.status(404).json({error:'Duty approver not found'});res.json({ok:true})})
@@ -338,25 +371,51 @@ const signingPayloadFor = (pass, transaction) => {
   itms: itemRows.map(x=>({i:String(x.description||''),q:String(x.qty)}))
  };
 };
-const getSigningCertificate = () => {
- const certPath = process.env.PKI_CERT_PATH || path.join(__dirname,'certs','test.cer');
- if (!fs.existsSync(certPath)) throw new Error(`Signing certificate not found at ${certPath}. Set PKI_CERT_PATH.`);
- return new crypto.X509Certificate(fs.readFileSync(certPath));
+const getSigningCertificates = () => {
+ const certDir = process.env.PKI_CERT_DIR || path.join(__dirname,'certs');
+ const allowedExt = new Set(['.cer','.crt','.pem','.der']);
+ const paths = [];
+ if (fs.existsSync(certDir) && fs.statSync(certDir).isDirectory()) {
+   for (const name of fs.readdirSync(certDir).sort()) {
+     const fullPath=path.join(certDir,name);
+     if (allowedExt.has(path.extname(name).toLowerCase()) && fs.statSync(fullPath).isFile()) paths.push(fullPath);
+   }
+ }
+ // Backward compatibility: an explicitly configured single certificate is also accepted.
+ if (process.env.PKI_CERT_PATH && fs.existsSync(process.env.PKI_CERT_PATH) && !paths.includes(process.env.PKI_CERT_PATH)) paths.push(process.env.PKI_CERT_PATH);
+ const certificates=[];
+ for(const certPath of paths){
+   try{
+     const raw=fs.readFileSync(certPath);
+     const pem=raw.includes(Buffer.from('-----BEGIN CERTIFICATE-----'))
+       ? raw
+       : Buffer.from(`-----BEGIN CERTIFICATE-----\n${raw.toString('base64').match(/.{1,64}/g).join('\n')}\n-----END CERTIFICATE-----\n`,'utf8');
+     const cert=new crypto.X509Certificate(pem);
+     if(!certificates.some(entry=>entry.cert.fingerprint256===cert.fingerprint256))certificates.push({cert,path:certPath});
+   }catch(error){
+     console.warn(`Ignoring unreadable signing certificate ${path.basename(certPath)}: ${error.message}`);
+   }
+ }
+ if(!certificates.length)throw new Error(`No valid signing certificates found in ${certDir}. Add .cer, .crt, .pem or .der public certificates.`);
+ return certificates;
 };
 const verifySignedEnvelope = (payload, envelope, keyId) => {
  if (!envelope || typeof envelope !== 'object' || !Number.isInteger(envelope.t) || typeof envelope.s !== 'string') throw new Error('Invalid signed envelope.');
- if (keyId !== (process.env.PKI_KEY_ID || '01')) throw new Error('The signing token key ID is not authorised.');
+ if (process.env.PKI_KEY_ID && keyId !== process.env.PKI_KEY_ID) throw new Error('The signing token key ID is not authorised.');
  const now = Math.floor(Date.now()/1000);
  if (Math.abs(now - envelope.t) > 600) throw new Error('The signature timestamp is outside the allowed 10-minute window. Please sign again.');
- if (canonicalJson(envelope.d) !== canonicalJson(payload)) throw new Error('The signed payload does not match this pending transaction. Please refresh and sign again.');
- const cert = getSigningCertificate();
- const nowDate = Date.now(); if (nowDate < Date.parse(cert.validFrom) || nowDate > Date.parse(cert.validTo)) throw new Error('The configured signing certificate is outside its validity period.');
- if (process.env.PKI_CERT_SHA256 && cert.fingerprint256.replace(/:/g,'').toLowerCase() !== process.env.PKI_CERT_SHA256.replace(/:/g,'').toLowerCase()) throw new Error('The configured signing certificate fingerprint does not match PKI_CERT_SHA256.');
- if (cert.subject !== cert.issuer) throw new Error('The configured signing certificate is not self-issued as expected for this test setup.');
+ if (JSON.stringify(payload) !== JSON.stringify(envelope.d)) throw new Error('The signed payload does not match this pending transaction. Please refresh and sign again.');
  const documentBytes = Buffer.from(`{"d":${canonicalJson(envelope.d)},"t":${envelope.t}}`,'utf8');
  const signature = Buffer.from(envelope.s,'base64');
- if (!signature.length || !crypto.verify('RSA-SHA256',documentBytes,cert.publicKey,signature)) throw new Error('Digital signature verification failed. Check the USB token certificate and sign again.');
- return cert.fingerprint256;
+ if (!signature.length) throw new Error('The digital signature is empty.');
+ const nowDate=Date.now();
+ const certificates=getSigningCertificates();
+ const validCertificates=certificates.filter(({cert})=>nowDate>=Date.parse(cert.validFrom)&&nowDate<=Date.parse(cert.validTo));
+ if(!validCertificates.length)throw new Error('All configured signing certificates are outside their validity periods.');
+ const matched=validCertificates.find(({cert})=>crypto.verify('RSA-SHA256',documentBytes,cert.publicKey,signature));
+ if(!matched)throw new Error('Digital signature verification failed. No valid certificate in the certs folder matches this approver token.');
+ if(process.env.PKI_CERT_SHA256 && matched.cert.fingerprint256.replace(/:/g,'').toLowerCase()!==process.env.PKI_CERT_SHA256.replace(/:/g,'').toLowerCase())throw new Error('The matching certificate fingerprint does not match PKI_CERT_SHA256.');
+ return matched.cert.fingerprint256;
 };
 app.post('/api/passes/:id/sign-requests',auth,(req,res)=>{
  if(req.session.user.role!=='approver') return res.status(403).json({error:'Only Approver accounts can prepare approval signatures.'});
@@ -366,7 +425,7 @@ app.post('/api/passes/:id/sign-requests',auth,(req,res)=>{
  const tx=db.prepare("SELECT * FROM transactions WHERE pass_id=? AND type_of_transaction=? AND status='Pending Approval' ORDER BY id DESC LIMIT 1").get(pass.id,type);
  if(!tx) return res.status(400).json({error:'No pending transaction was found.'});
  if(tx.signature_envelope) return res.status(409).json({error:'This transaction already has a digital signature.'});
- try { getSigningCertificate(); const payload=signingPayloadFor(pass,tx); res.json({transaction_id:tx.id,action:type,payload}); }
+ try { getSigningCertificates(); const payload=signingPayloadFor(pass,tx); res.json({transaction_id:tx.id,action:type,payload}); }
  catch(e){res.status(500).json({error:e.message||'Signing certificate is not configured.'})}
 });
 app.post('/api/passes/:id/approve',auth,(req,res)=>{
