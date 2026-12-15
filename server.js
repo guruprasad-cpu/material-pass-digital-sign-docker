@@ -404,7 +404,7 @@ const verifySignedEnvelope = (payload, envelope, keyId) => {
  if (process.env.PKI_KEY_ID && keyId !== process.env.PKI_KEY_ID) throw new Error('The signing token key ID is not authorised.');
  const now = Math.floor(Date.now()/1000);
  if (Math.abs(now - envelope.t) > 600) throw new Error('The signature timestamp is outside the allowed 10-minute window. Please sign again.');
- if (JSON.stringify(payload) !== JSON.stringify(envelope.d)) throw new Error('The signed payload does not match this pending transaction. Please refresh and sign again.');
+ if (canonicalJson(payload) !== canonicalJson(envelope.d)) throw new Error('The signed payload does not match this pending transaction. Please refresh and sign again.');
  const documentBytes = Buffer.from(`{"d":${canonicalJson(envelope.d)},"t":${envelope.t}}`,'utf8');
  const signature = Buffer.from(envelope.s,'base64');
  if (!signature.length) throw new Error('The digital signature is empty.');
